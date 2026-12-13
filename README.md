@@ -17,7 +17,7 @@ criteria, and future scope.
 ## Interfaces
 
 - **Desktop GUI** — an Ubuntu-first native application for scanning a selected
-  folder, viewing its local inventory, and seeing the Yard Map.
+  folder, viewing its local inventory, and seeing a measured Yard Map.
 - **TUI** — a fast terminal view over an explicit local SQLite inventory, with
   search, selection, reload, and open controls.
 - **Supporting CLI** — focused commands for scanning, detecting a directory,
@@ -99,6 +99,19 @@ evidence. The register also has separate technology and editor filters and can
 be ordered by name, path, or primary technology. Select a project name to see
 its location, all detected kinds, and the markers that caused ProjectYard to
 include it.
+
+## Yard Map and source measurement
+
+Each fresh scan measures the regular files underneath every detected project.
+The Yard Map groups that measured source footprint by primary technology; plot
+area follows bytes, not the number of projects. ProjectYard omits built-in and
+user-excluded folders—such as `node_modules`, `target`, `.git`, and `build`—so
+dependency and generated output do not inflate the view. Existing inventories
+need one fresh scan before they have measurements.
+
+Projects can contain other detected projects, so their individual footprints
+may overlap. ProjectYard reports this transparently today; safe nested-project
+hints are planned for a later release.
 
 To create the Ubuntu installer after a successful native build:
 

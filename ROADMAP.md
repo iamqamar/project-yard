@@ -47,8 +47,9 @@ requiring a terminal.
 - **Done** — Order projects by name, path, or primary technology and inspect
   selected-project evidence in the GUI.
 - **Done** — Open a project in its folder or Zed from the desktop app.
-- **Planned** — Real Yard Map: disk-use treemap grouped by scan location and
-  coloured by primary technology.
+- **Done** — Real Yard Map: measured source-footprint plots grouped by primary
+  technology, while dependency, build, cache, VCS, and user-excluded folders
+  stay out of the measurement.
 
 **Exit criteria:** discovery, finding, filtering, and opening a local project
 work entirely from the GUI.
@@ -74,8 +75,8 @@ independently for normal discovery workflows.
 
 **Goal:** add the most useful second-order signals after discovery is solid.
 
-- **Planned** — Disk-use calculation that separates project source from ignored
-  dependency/build output.
+- **Planned** — Detailed disk-use breakdowns for project source, dependencies,
+  generated output, and caches.
 - **Planned** — Git health: repository state, dirty files, branch, remotes, and
   last commit time.
 - **Planned** — Dependency-summary adapters, starting with Cargo, Node.js,
@@ -90,7 +91,7 @@ single project record.
 **Goal:** let users choose how fresh their inventory stays while preserving
 privacy and control.
 
-- **Planned** — Configurable launch-time and fixed-interval scans while the app
+- **Done** — Configurable launch-time and fixed-interval scans while the app
   is open.
 - **Planned** — Optional selected-folder filesystem watching.
 - **Later** — Opt-in Ubuntu user service for scans while the app is closed.

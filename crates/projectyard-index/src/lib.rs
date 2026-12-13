@@ -16,6 +16,7 @@ pub struct IndexedProject {
     pub root: PathBuf,
     pub kinds: Vec<ProjectKind>,
     pub markers: Vec<String>,
+    pub source_bytes: u64,
     pub modified_unix_seconds: Option<i64>,
     pub indexed_unix_seconds: i64,
 }
@@ -135,6 +136,7 @@ impl ProjectIndex {
                 root TEXT PRIMARY KEY NOT NULL,
                 kinds TEXT NOT NULL,
                 markers TEXT NOT NULL,
+                source_bytes INTEGER NOT NULL DEFAULT 0,
                 modified_unix_seconds INTEGER,
                 indexed_unix_seconds INTEGER NOT NULL
             );
@@ -149,6 +151,7 @@ impl ProjectIndex {
             );
             ",
         )?;
+        ensure_source_bytes_column(&connection)?;
         Ok(Self { connection })
     }
 
@@ -166,14 +169,15 @@ impl ProjectIndex {
         {
             let mut statement = transaction.prepare(
                 "INSERT INTO projects (
-                    root, kinds, markers, modified_unix_seconds, indexed_unix_seconds
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    root, kinds, markers, source_bytes, modified_unix_seconds, indexed_unix_seconds
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for project in &result.projects {
                 statement.execute(params![
                     project.root.to_string_lossy(),
                     encode_kinds(project),
                     encode_markers(project),
+                    saturating_sql_bytes(project.source_bytes),
                     project.modified.map(unix_seconds),
                     completed_unix_seconds,
                 ])?;
@@ -197,7 +201,7 @@ impl ProjectIndex {
     /// Lists the current inventory by path.
     pub fn projects(&self) -> Result<Vec<IndexedProject>, IndexError> {
         let mut statement = self.connection.prepare(
-            "SELECT root, kinds, markers, modified_unix_seconds, indexed_unix_seconds
+            "SELECT root, kinds, markers, source_bytes, modified_unix_seconds, indexed_unix_seconds
              FROM projects ORDER BY root COLLATE NOCASE",
         )?;
         let rows = statement.query_map([], |row| {
@@ -205,17 +209,20 @@ impl ProjectIndex {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?;
         let mut projects = Vec::new();
         for row in rows {
-            let (root, kinds, markers, modified_unix_seconds, indexed_unix_seconds) = row?;
+            let (root, kinds, markers, source_bytes, modified_unix_seconds, indexed_unix_seconds) =
+                row?;
             projects.push(IndexedProject {
                 root: PathBuf::from(root),
                 kinds: decode_kinds(&kinds)?,
                 markers: decode_values(&markers),
+                source_bytes: source_bytes.max(0) as u64,
                 modified_unix_seconds,
                 indexed_unix_seconds,
             });
@@ -380,6 +387,24 @@ fn saturating_sql_count(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
+fn saturating_sql_bytes(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn ensure_source_bytes_column(connection: &Connection) -> Result<(), IndexError> {
+    let mut statement = connection.prepare("PRAGMA table_info(projects)")?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|column| column == "source_bytes") {
+        connection.execute(
+            "ALTER TABLE projects ADD COLUMN source_bytes INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +431,7 @@ mod tests {
                     },
                 ],
                 modified: None,
+                source_bytes: 42,
             }],
             issues: Vec::new(),
             directories_visited: 5,
@@ -420,6 +446,7 @@ mod tests {
             projects[0].kinds,
             vec![ProjectKind::Cargo, ProjectKind::Zed]
         );
+        assert_eq!(projects[0].source_bytes, 42);
         drop(index);
         let _ = fs::remove_file(path);
     }
@@ -450,6 +477,45 @@ mod tests {
                 scan_interval_minutes: Some(30),
             }
         );
+        drop(index);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn migrates_an_existing_projects_table_with_source_size() {
+        let path = std::env::temp_dir().join(format!(
+            "projectyard-migration-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let connection = Connection::open(&path).expect("open legacy database");
+        connection
+            .execute_batch(
+                "
+                CREATE TABLE projects (
+                    root TEXT PRIMARY KEY NOT NULL,
+                    kinds TEXT NOT NULL,
+                    markers TEXT NOT NULL,
+                    modified_unix_seconds INTEGER,
+                    indexed_unix_seconds INTEGER NOT NULL
+                );
+                ",
+            )
+            .expect("create legacy projects table");
+        drop(connection);
+
+        let index = ProjectIndex::open(&path).expect("migrate legacy database");
+        let mut statement = index
+            .connection
+            .prepare("PRAGMA table_info(projects)")
+            .expect("inspect projects table");
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("read columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect columns");
+        assert!(columns.iter().any(|column| column == "source_bytes"));
+        drop(statement);
         drop(index);
         let _ = fs::remove_file(path);
     }

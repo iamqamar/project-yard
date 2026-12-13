@@ -429,6 +429,12 @@ fn draw_details(area: Rect, frame: &mut Frame, app: &App) {
             body.extend([
                 Line::from(""),
                 Line::from(Span::styled(
+                    "Measured source",
+                    Style::default().fg(Color::Cyan),
+                )),
+                Line::from(format_bytes(project.source_bytes)),
+                Line::from(""),
+                Line::from(Span::styled(
                     "Found markers",
                     Style::default().fg(Color::Cyan),
                 )),
@@ -493,6 +499,16 @@ fn truncate(value: &str, maximum: usize) -> String {
     shortened
 }
 
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1_024 {
+        return format!("{bytes} B");
+    }
+    if bytes < 1_048_576 {
+        return format!("{:.1} KB", bytes as f64 / 1_024.0);
+    }
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,6 +519,7 @@ mod tests {
             root: PathBuf::from(path),
             kinds: vec![kind],
             markers: vec!["marker".to_owned()],
+            source_bytes: 0,
             modified_unix_seconds: None,
             indexed_unix_seconds: 0,
         }

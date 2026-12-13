@@ -101,6 +101,8 @@ pub struct Project {
     pub kinds: Vec<ProjectKind>,
     pub evidence: Vec<Evidence>,
     pub modified: Option<SystemTime>,
+    /// Total bytes of regular files below this project, excluding configured folders.
+    pub source_bytes: u64,
 }
 
 /// A readable problem from a scan that does not stop other folders scanning.
@@ -166,9 +168,9 @@ impl Scanner {
         result
     }
 
-    fn walk(&self, path: &Path, depth: usize, result: &mut ScanResult) {
+    fn walk(&self, path: &Path, depth: usize, result: &mut ScanResult) -> u64 {
         if depth > self.config.max_depth {
-            return;
+            return 0;
         }
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
@@ -177,17 +179,16 @@ impl Scanner {
                     path: path.to_path_buf(),
                     message: error.to_string(),
                 });
-                return;
+                return 0;
             }
         };
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return;
+            return 0;
         }
 
         result.directories_visited += 1;
-        if let Some(project) = detect_project(path) {
-            result.projects.push(project);
-        }
+        let project = detect_project(path);
+        let mut source_bytes: u64 = 0;
 
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
@@ -196,7 +197,7 @@ impl Scanner {
                     path: path.to_path_buf(),
                     message: error.to_string(),
                 });
-                return;
+                return 0;
             }
         };
 
@@ -215,8 +216,33 @@ impl Scanner {
             if self.is_excluded_directory(&child) {
                 continue;
             }
-            self.walk(&child, depth + 1, result);
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    result.issues.push(ScanIssue {
+                        path: child,
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if file_type.is_dir() {
+                source_bytes = source_bytes.saturating_add(self.walk(&child, depth + 1, result));
+            } else if file_type.is_file() {
+                match entry.metadata() {
+                    Ok(metadata) => source_bytes = source_bytes.saturating_add(metadata.len()),
+                    Err(error) => result.issues.push(ScanIssue {
+                        path: child,
+                        message: error.to_string(),
+                    }),
+                }
+            }
         }
+        if let Some(mut project) = project {
+            project.source_bytes = source_bytes;
+            result.projects.push(project);
+        }
+        source_bytes
     }
 
     fn is_excluded_directory(&self, path: &Path) -> bool {
@@ -335,6 +361,7 @@ pub fn detect_project(root: &Path) -> Option<Project> {
         modified: fs::metadata(root)
             .and_then(|metadata| metadata.modified())
             .ok(),
+        source_bytes: 0,
     })
 }
 
@@ -391,5 +418,21 @@ mod tests {
         let config = ScanConfig::for_roots([PathBuf::from("/tmp")]);
         assert!(config.excluded_directory_names.contains("node_modules"));
         assert!(config.excluded_directory_names.contains("target"));
+    }
+
+    #[test]
+    fn measures_regular_files_but_skips_excluded_directories() {
+        let root = std::env::temp_dir().join(format!("projectyard-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("node_modules")).expect("create dependency fixture");
+        fs::write(root.join("Cargo.toml"), "").expect("write cargo marker");
+        fs::write(root.join("src.rs"), "hello").expect("write source file");
+        fs::write(root.join("node_modules/dependency.js"), "ignored bytes")
+            .expect("write dependency file");
+
+        let result = Scanner::new(ScanConfig::for_roots([root.clone()])).scan();
+        assert_eq!(result.projects.len(), 1);
+        assert_eq!(result.projects[0].source_bytes, 5);
+        fs::remove_dir_all(root).expect("clean fixture");
     }
 }

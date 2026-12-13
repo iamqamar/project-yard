@@ -11,6 +11,7 @@ struct ProjectRecord {
     root: String,
     kinds: Vec<String>,
     markers: Vec<String>,
+    source_bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -226,6 +227,7 @@ fn read_inventory(database: PathBuf) -> Result<Inventory, String> {
                 .map(|kind| kind.label().to_owned())
                 .collect(),
             markers: project.markers,
+            source_bytes: project.source_bytes,
         })
         .collect();
     Ok(inventory(database, projects, summary))
