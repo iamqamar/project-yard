@@ -9,10 +9,10 @@ remain on the machine. It contains no telemetry.
 
 ## Status
 
-ProjectYard is in **v0.2 — Discovery workflow**. The local foundation is
-complete; persistent discovery settings and saved-location scanning are now in
-place. See the versioned [roadmap](ROADMAP.md) for completed work, release
-criteria, and future scope.
+ProjectYard is in **v0.3 — Terminal-first companion**. The GUI, TUI, and
+supporting CLI now read one private local inventory by default. See the
+versioned [roadmap](ROADMAP.md) for completed work, release criteria, and
+future scope.
 
 ## Interfaces
 
@@ -32,8 +32,16 @@ cargo run -p projectyard-cli -- scan ~/Code --json
 cargo run -p projectyard-cli -- index ~/Code
 cargo run -p projectyard-cli -- index ~/Code --database /path/to/index.sqlite
 cargo run -p projectyard-cli -- detect /path/to/project
-cargo run -p projectyard-tui -- --database .projectyard/index.sqlite
+cargo run -p projectyard-cli -- config
+cargo run -p projectyard-cli -- export
+cargo run -p projectyard-cli -- tui
+cargo run -p projectyard-cli -- gui
+cargo run -p projectyard-tui
 ```
+
+The `projectyard tui` and `projectyard gui` convenience commands launch the
+matching installed binary from your `PATH`. During Cargo development, run the
+workspace packages directly as shown above.
 
 ## Detection support
 
@@ -42,20 +50,23 @@ Gradle, Android, Kotlin, Maven, Go, Ruby, PHP, Xcode, Git, Zed, VS Code,
 JetBrains IDEs, Fleet, and Cursor evidence. A project may have several tags;
 ProjectYard never forces one ecosystem label.
 
-`projectyard index` stores a scan in a local SQLite database. It defaults to
-`.projectyard/index.sqlite` beneath the current directory so the storage
-location is explicit during the early development phase. The desktop app stores
-its own inventory in its per-user application-data directory.
+`projectyard index`, `projectyard-tui`, and the desktop app share one local
+SQLite database by default: `$XDG_DATA_HOME/com.projectyard.desktop/projectyard.sqlite`,
+or `~/.local/share/com.projectyard.desktop/projectyard.sqlite` when
+`XDG_DATA_HOME` is unset. `--database FILE` remains available for an explicit
+alternative index. On first use, ProjectYard safely imports the previous
+`com.projectyard.app` desktop database when the canonical database is absent.
 
-The TUI reads the database path passed with `--database`. Use `/` to search,
-`j`/`k` or arrow keys to select projects, `o` to open the selected project
-folder, `z` to open it in Zed, `r` to reload the database, and `q` to quit.
+The TUI uses the shared database unless `--database` is given. Use `/` to
+search, `f` to choose a technology filter, `j`/`k` or arrow keys to select
+projects or filter values, `o` to open the selected project folder, `z` to
+open it in Zed, `r` to reload the database, and `q` to quit.
 
 ## Desktop development on Ubuntu
 
-The desktop app is a Tauri shell around the same scanner and SQLite index. Its
-scan control accepts one folder path at a time, so it never begins a broad scan
-without the user choosing a location. The development machine needs the usual
+The desktop app is a Tauri shell around the same scanner and shared SQLite
+index as the TUI. Its scan control accepts one folder path at a time, so it
+never begins a broad scan without the user choosing a location. The development machine needs the usual
 Tauri WebKitGTK packages before building the native app:
 
 ```sh

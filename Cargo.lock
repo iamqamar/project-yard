@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "projectyard-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "projectyard-core",
  "projectyard-index",
@@ -2487,11 +2487,11 @@ dependencies = [
 
 [[package]]
 name = "projectyard-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "projectyard-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "projectyard-core",
  "projectyard-index",
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "projectyard-index"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "projectyard-core",
  "rusqlite",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "projectyard-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "projectyard-core",

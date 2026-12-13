@@ -2,13 +2,67 @@
 
 use std::{
     collections::BTreeSet,
-    fmt, fs,
+    env, fmt, fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use projectyard_core::{Project, ProjectKind, ScanResult};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, backup::Backup, params};
+
+const APPLICATION_DATA_DIRECTORY: &str = "com.projectyard.desktop";
+const LEGACY_APPLICATION_DATA_DIRECTORY: &str = "com.projectyard.app";
+const DATABASE_FILE_NAME: &str = "projectyard.sqlite";
+
+/// Resolves the Ubuntu-wide ProjectYard database and imports the previous
+/// desktop location once when the canonical database does not yet exist.
+pub fn default_database_path() -> Result<PathBuf, IndexError> {
+    let data_home = application_data_home()?;
+    let canonical = data_home
+        .join(APPLICATION_DATA_DIRECTORY)
+        .join(DATABASE_FILE_NAME);
+    let legacy = data_home
+        .join(LEGACY_APPLICATION_DATA_DIRECTORY)
+        .join(DATABASE_FILE_NAME);
+    migrate_legacy_database_if_needed(&canonical, &legacy)?;
+    Ok(canonical)
+}
+
+fn application_data_home() -> Result<PathBuf, IndexError> {
+    if let Some(path) = env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    if let Some(home) = env::var_os("HOME").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(home).join(".local/share"));
+    }
+    Ok(env::current_dir()?.join(".projectyard"))
+}
+
+fn migrate_legacy_database_if_needed(canonical: &Path, legacy: &Path) -> Result<(), IndexError> {
+    if canonical.exists() || !legacy.is_file() {
+        return Ok(());
+    }
+    let parent = canonical.parent().ok_or_else(|| {
+        IndexError::Io(std::io::Error::other(
+            "default database path has no parent directory",
+        ))
+    })?;
+    fs::create_dir_all(parent)?;
+    let migration = parent.join(format!(
+        "{DATABASE_FILE_NAME}.migrating-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&migration);
+
+    let source = Connection::open(legacy)?;
+    let mut destination = Connection::open(&migration)?;
+    let backup = Backup::new(&source, &mut destination)?;
+    backup.run_to_completion(128, Duration::from_millis(5), None)?;
+    drop(backup);
+    drop(destination);
+    fs::rename(migration, canonical)?;
+    Ok(())
+}
 
 /// A persisted project representation tailored to list and map views.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -518,5 +572,48 @@ mod tests {
         drop(statement);
         drop(index);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn migrates_a_legacy_desktop_database_to_the_canonical_path() {
+        let root = std::env::temp_dir().join(format!(
+            "projectyard-legacy-database-{}",
+            std::process::id()
+        ));
+        let canonical = root
+            .join(APPLICATION_DATA_DIRECTORY)
+            .join(DATABASE_FILE_NAME);
+        let legacy = root
+            .join(LEGACY_APPLICATION_DATA_DIRECTORY)
+            .join(DATABASE_FILE_NAME);
+        let _ = fs::remove_dir_all(&root);
+
+        let mut legacy_index = ProjectIndex::open(&legacy).expect("open legacy index");
+        legacy_index
+            .save_scan(&ScanResult {
+                projects: vec![Project {
+                    root: PathBuf::from("/work/legacy-yard"),
+                    kinds: vec![ProjectKind::Cargo],
+                    evidence: vec![Evidence {
+                        kind: ProjectKind::Cargo,
+                        marker: "Cargo.toml".to_owned(),
+                    }],
+                    modified: None,
+                    source_bytes: 73,
+                }],
+                issues: Vec::new(),
+                directories_visited: 1,
+            })
+            .expect("save legacy scan");
+        drop(legacy_index);
+
+        migrate_legacy_database_if_needed(&canonical, &legacy).expect("migrate legacy database");
+        let canonical_index = ProjectIndex::open(&canonical).expect("open canonical index");
+        let projects = canonical_index.projects().expect("load migrated projects");
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].root, PathBuf::from("/work/legacy-yard"));
+        assert_eq!(projects[0].source_bytes, 73);
+        drop(canonical_index);
+        let _ = fs::remove_dir_all(root);
     }
 }

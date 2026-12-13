@@ -1,9 +1,10 @@
 use std::{env, path::PathBuf, process::Command};
 
 use projectyard_core::{ScanConfig, Scanner};
-use projectyard_index::{DiscoverySettings, ProjectIndex, ScanMode, ScanSummary};
+use projectyard_index::{
+    DiscoverySettings, ProjectIndex, ScanMode, ScanSummary, default_database_path,
+};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,8 +44,8 @@ struct SettingsView {
 }
 
 #[tauri::command]
-fn load_inventory(app: AppHandle) -> Result<Inventory, String> {
-    let database = database_path(&app)?;
+fn load_inventory() -> Result<Inventory, String> {
+    let database = database_path()?;
     let mut index = ProjectIndex::open(&database).map_err(|error| error.to_string())?;
     let settings = index
         .discovery_settings()
@@ -61,12 +62,12 @@ fn load_inventory(app: AppHandle) -> Result<Inventory, String> {
 }
 
 #[tauri::command]
-fn scan_path(app: AppHandle, path: String) -> Result<Inventory, String> {
+fn scan_path(path: String) -> Result<Inventory, String> {
     let root = expand_home(path.trim())?;
     if !root.is_dir() {
         return Err(format!("{} is not a readable directory", root.display()));
     }
-    let database = database_path(&app)?;
+    let database = database_path()?;
     let mut index = ProjectIndex::open(&database).map_err(|error| error.to_string())?;
     let settings = index
         .discovery_settings()
@@ -79,8 +80,8 @@ fn scan_path(app: AppHandle, path: String) -> Result<Inventory, String> {
 }
 
 #[tauri::command]
-fn load_settings(app: AppHandle) -> Result<SettingsView, String> {
-    let index = ProjectIndex::open(database_path(&app)?).map_err(|error| error.to_string())?;
+fn load_settings() -> Result<SettingsView, String> {
+    let index = ProjectIndex::open(database_path()?).map_err(|error| error.to_string())?;
     index
         .discovery_settings()
         .map(settings_view)
@@ -88,9 +89,9 @@ fn load_settings(app: AppHandle) -> Result<SettingsView, String> {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<SettingsView, String> {
+fn save_settings(settings: SettingsInput) -> Result<SettingsView, String> {
     let settings = validate_settings(settings)?;
-    let mut index = ProjectIndex::open(database_path(&app)?).map_err(|error| error.to_string())?;
+    let mut index = ProjectIndex::open(database_path()?).map_err(|error| error.to_string())?;
     index
         .save_discovery_settings(&settings)
         .map_err(|error| error.to_string())?;
@@ -98,8 +99,8 @@ fn save_settings(app: AppHandle, settings: SettingsInput) -> Result<SettingsView
 }
 
 #[tauri::command]
-fn scan_saved_locations(app: AppHandle) -> Result<Inventory, String> {
-    let database = database_path(&app)?;
+fn scan_saved_locations() -> Result<Inventory, String> {
+    let database = database_path()?;
     let mut index = ProjectIndex::open(&database).map_err(|error| error.to_string())?;
     let settings = index
         .discovery_settings()
@@ -247,12 +248,8 @@ fn inventory(
     }
 }
 
-fn database_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    Ok(directory.join("projectyard.sqlite"))
+fn database_path() -> Result<PathBuf, String> {
+    default_database_path().map_err(|error| error.to_string())
 }
 
 fn expand_home(value: &str) -> Result<PathBuf, String> {

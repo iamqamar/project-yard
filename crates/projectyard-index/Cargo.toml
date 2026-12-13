@@ -8,7 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 projectyard-core = { path = "../projectyard-core" }
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.38", features = ["backup", "bundled"] }
 
 [lints]
 workspace = true

@@ -60,12 +60,11 @@ work entirely from the GUI.
 interface—not a wall of CLI output.
 
 - **Done** — Ratatui-based interactive project browser with search, selection,
-  evidence details, reload, and open actions.
-- **Planned** — Keyboard technology filters and richer terminal project
-  details.
-- **Planned** — A shared desktop database and configuration path for the GUI
-  and TUI.
-- **Planned** — Small supporting CLI surface for `scan`, `index`, `config`,
+  evidence details, source size, reload, and open actions.
+- **Done** — Keyboard technology filters and richer terminal project details.
+- **Done** — A shared desktop database and configuration path for the GUI,
+  TUI, and supporting CLI, including a safe import of the earlier desktop path.
+- **Done** — Small supporting CLI surface for `scan`, `index`, `config`,
   `export`, `gui`, and `tui`.
 
 **Exit criteria:** GUI and TUI show the same inventory and can be used

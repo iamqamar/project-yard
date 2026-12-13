@@ -5,7 +5,7 @@ use std::{
     io::{self, stdout},
     path::PathBuf,
     process::Command,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crossterm::{
@@ -13,7 +13,8 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use projectyard_index::{IndexedProject, ProjectIndex, ScanSummary};
+use projectyard_core::ProjectKind;
+use projectyard_index::{IndexedProject, ProjectIndex, ScanSummary, default_database_path};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -22,8 +23,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap},
 };
-
-const DEFAULT_DATABASE: &str = ".projectyard/index.sqlite";
 
 fn main() -> io::Result<()> {
     let database = match parse_database_path(env::args().skip(1).collect()) {
@@ -39,7 +38,7 @@ fn main() -> io::Result<()> {
 }
 
 fn parse_database_path(args: Vec<String>) -> Result<PathBuf, String> {
-    let mut database = PathBuf::from(DEFAULT_DATABASE);
+    let mut database = default_database_path().map_err(|error| error.to_string())?;
     let mut position = 0;
     while position < args.len() {
         match args[position].as_str() {
@@ -92,6 +91,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
 enum InputMode {
     Navigate,
     Search,
+    TechnologyFilter,
 }
 
 #[derive(Debug)]
@@ -101,6 +101,8 @@ struct App {
     scan: Option<ScanSummary>,
     table_state: TableState,
     query: String,
+    technology_filter: Option<ProjectKind>,
+    filter_cursor: usize,
     input_mode: InputMode,
     status: String,
     should_quit: bool,
@@ -114,6 +116,8 @@ impl App {
             scan: None,
             table_state: TableState::default(),
             query: String::new(),
+            technology_filter: None,
+            filter_cursor: 0,
             input_mode: InputMode::Navigate,
             status: String::new(),
             should_quit: false,
@@ -149,15 +153,70 @@ impl App {
 
     fn filtered_indexes(&self) -> Vec<usize> {
         let needle = self.query.trim().to_lowercase();
-        if needle.is_empty() {
-            return (0..self.projects.len()).collect();
-        }
         self.projects
             .iter()
             .enumerate()
-            .filter(|(_, project)| searchable_project(project).contains(&needle))
+            .filter(|(_, project)| {
+                self.technology_filter
+                    .is_none_or(|kind| project.kinds.contains(&kind))
+            })
+            .filter(|(_, project)| {
+                needle.is_empty() || searchable_project(project).contains(&needle)
+            })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    fn technology_filter_options(&self) -> Vec<Option<ProjectKind>> {
+        let mut kinds = self
+            .projects
+            .iter()
+            .flat_map(|project| project.kinds.iter().copied())
+            .filter(|kind| is_technology(*kind))
+            .collect::<Vec<_>>();
+        kinds.sort_unstable();
+        kinds.dedup();
+        std::iter::once(None)
+            .chain(kinds.into_iter().map(Some))
+            .collect()
+    }
+
+    fn technology_filter_label(&self) -> String {
+        self.technology_filter.map_or_else(
+            || "All technologies".to_owned(),
+            |kind| kind.label().to_owned(),
+        )
+    }
+
+    fn begin_technology_filter(&mut self) {
+        let options = self.technology_filter_options();
+        self.filter_cursor = options
+            .iter()
+            .position(|option| *option == self.technology_filter)
+            .unwrap_or(0);
+        self.input_mode = InputMode::TechnologyFilter;
+    }
+
+    fn move_filter_cursor(&mut self, forward: bool) {
+        let length = self.technology_filter_options().len();
+        if length == 0 {
+            return;
+        }
+        self.filter_cursor = if forward {
+            (self.filter_cursor + 1) % length
+        } else if self.filter_cursor == 0 {
+            length - 1
+        } else {
+            self.filter_cursor - 1
+        };
+    }
+
+    fn apply_technology_filter(&mut self) {
+        let options = self.technology_filter_options();
+        self.technology_filter = options.get(self.filter_cursor).copied().flatten();
+        self.input_mode = InputMode::Navigate;
+        self.ensure_selection();
+        self.status = format!("Technology filter: {}", self.technology_filter_label());
     }
 
     fn selected_project(&self) -> Option<&IndexedProject> {
@@ -211,6 +270,7 @@ impl App {
             InputMode::Navigate => match code {
                 KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
                 KeyCode::Char('/') => self.input_mode = InputMode::Search,
+                KeyCode::Char('f') => self.begin_technology_filter(),
                 KeyCode::Char('j') | KeyCode::Down => self.select_next(),
                 KeyCode::Char('k') | KeyCode::Up => self.select_previous(),
                 KeyCode::Char('r') => self.reload(),
@@ -228,6 +288,13 @@ impl App {
                     self.query.push(character);
                     self.ensure_selection();
                 }
+                _ => {}
+            },
+            InputMode::TechnologyFilter => match code {
+                KeyCode::Esc => self.input_mode = InputMode::Navigate,
+                KeyCode::Char('j') | KeyCode::Down => self.move_filter_cursor(true),
+                KeyCode::Char('k') | KeyCode::Up => self.move_filter_cursor(false),
+                KeyCode::Enter => self.apply_technology_filter(),
                 _ => {}
             },
         }
@@ -268,8 +335,8 @@ fn draw(frame: &mut Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(4),
-            Constraint::Length(3),
-            Constraint::Min(12),
+            Constraint::Length(4),
+            Constraint::Min(10),
             Constraint::Length(2),
         ])
         .split(area);
@@ -281,12 +348,13 @@ fn draw(frame: &mut Frame, app: &mut App) {
 
 fn draw_header(area: Rect, frame: &mut Frame, app: &App) {
     let project_count = app.projects.len();
+    let visible_count = app.filtered_indexes().len();
     let subtitle = app.scan.map_or_else(
         || "No completed scan".to_owned(),
         |summary| {
             format!(
-                "{project_count} projects · {} folders checked",
-                summary.directories_visited
+                "{visible_count}/{project_count} projects shown · {} folders checked",
+                summary.directories_visited,
             )
         },
     );
@@ -304,34 +372,62 @@ fn draw_header(area: Rect, frame: &mut Frame, app: &App) {
 }
 
 fn draw_search(area: Rect, frame: &mut Frame, app: &App) {
-    let active = app.input_mode == InputMode::Search;
-    let value = if active {
-        format!("{}▏", app.query)
+    let search_active = app.input_mode == InputMode::Search;
+    let filter_active = app.input_mode == InputMode::TechnologyFilter;
+    let content = if filter_active {
+        let options = app.technology_filter_options();
+        let selected = options
+            .get(app.filter_cursor)
+            .copied()
+            .flatten()
+            .map_or_else(
+                || "All technologies".to_owned(),
+                |kind| kind.label().to_owned(),
+            );
+        vec![
+            Line::from(format!("Technology: ‹ {selected} ›")),
+            Line::from("j/k choose · enter apply · esc cancel")
+                .style(Style::default().fg(Color::DarkGray)),
+        ]
     } else {
-        app.query.clone()
+        let search = if search_active {
+            format!("{}▏", app.query)
+        } else if app.query.is_empty() {
+            "all projects".to_owned()
+        } else {
+            app.query.clone()
+        };
+        vec![
+            Line::from(format!("Search: {search}")),
+            Line::from(format!(
+                "Technology: {}  ·  / search  ·  f filter",
+                app.technology_filter_label()
+            ))
+            .style(Style::default().fg(Color::DarkGray)),
+        ]
     };
-    let title = if active {
+    let title = if filter_active {
+        " Technology filter "
+    } else if search_active {
         " Search — typing "
     } else {
-        " Search — press / "
+        " Find projects "
     };
-    let search = Paragraph::new(if value.is_empty() {
-        "all projects"
-    } else {
-        &value
-    })
-    .style(Style::default().fg(Color::White))
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(title)
-            .border_style(if active {
-                Style::default().fg(Color::Cyan)
-            } else {
-                Style::default()
-            }),
+    frame.render_widget(
+        Paragraph::new(content)
+            .style(Style::default().fg(Color::White))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(title)
+                    .border_style(if search_active || filter_active {
+                        Style::default().fg(Color::Cyan)
+                    } else {
+                        Style::default()
+                    }),
+            ),
+        area,
     );
-    frame.render_widget(search, area);
 }
 
 fn draw_workspace(area: Rect, frame: &mut Frame, app: &mut App) {
@@ -349,7 +445,7 @@ fn draw_projects(area: Rect, frame: &mut Frame, app: &mut App) {
         let message = if app.projects.is_empty() {
             "Nothing has been indexed yet.\n\nRun:\nprojectyard index ~/Code"
         } else {
-            "No projects match this search."
+            "No projects match this search and technology filter."
         };
         frame.render_widget(
             Paragraph::new(message)
@@ -429,10 +525,19 @@ fn draw_details(area: Rect, frame: &mut Frame, app: &App) {
             body.extend([
                 Line::from(""),
                 Line::from(Span::styled(
+                    "Primary technology",
+                    Style::default().fg(Color::Cyan),
+                )),
+                Line::from(project.kinds.first().map_or("Other", |kind| kind.label())),
+                Line::from(""),
+                Line::from(Span::styled(
                     "Measured source",
                     Style::default().fg(Color::Cyan),
                 )),
                 Line::from(format_bytes(project.source_bytes)),
+                Line::from(""),
+                Line::from(Span::styled("Indexed", Style::default().fg(Color::Cyan))),
+                Line::from(relative_time(project.indexed_unix_seconds)),
                 Line::from(""),
                 Line::from(Span::styled(
                     "Found markers",
@@ -460,9 +565,10 @@ fn draw_details(area: Rect, frame: &mut Frame, app: &App) {
 fn draw_footer(area: Rect, frame: &mut Frame, app: &App) {
     let controls = match app.input_mode {
         InputMode::Navigate => {
-            "j/k or ↑/↓ select · o folder · z Zed · / search · r reload · q quit"
+            "j/k or ↑/↓ select · f technology · o folder · z Zed · / search · r reload · q quit"
         }
         InputMode::Search => "type to filter · enter keep search · esc stop searching",
+        InputMode::TechnologyFilter => "j/k or ↑/↓ choose · enter apply · esc cancel",
     };
     let line = Line::from(vec![
         Span::styled(controls, Style::default().fg(Color::DarkGray)),
@@ -509,10 +615,37 @@ fn format_bytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
+fn relative_time(unix_seconds: i64) -> String {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH + Duration::from_secs(unix_seconds.max(0) as u64))
+        .unwrap_or_default();
+    let seconds = elapsed.as_secs();
+    if seconds < 60 {
+        "just now".to_owned()
+    } else if seconds < 3_600 {
+        format!("{} min ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{} h ago", seconds / 3_600)
+    } else {
+        format!("{} d ago", seconds / 86_400)
+    }
+}
+
+fn is_technology(kind: ProjectKind) -> bool {
+    !matches!(
+        kind,
+        ProjectKind::Cursor
+            | ProjectKind::Fleet
+            | ProjectKind::Git
+            | ProjectKind::JetBrains
+            | ProjectKind::VsCode
+            | ProjectKind::Zed
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use projectyard_core::ProjectKind;
 
     fn project(path: &str, kind: ProjectKind) -> IndexedProject {
         IndexedProject {
@@ -533,6 +666,8 @@ mod tests {
             scan: None,
             table_state: TableState::default(),
             query: "rust".to_owned(),
+            technology_filter: None,
+            filter_cursor: 0,
             input_mode: InputMode::Navigate,
             status: String::new(),
             should_quit: false,
@@ -558,11 +693,44 @@ mod tests {
             scan: None,
             table_state: TableState::default(),
             query: String::new(),
+            technology_filter: None,
+            filter_cursor: 0,
             input_mode: InputMode::Navigate,
             status: String::new(),
             should_quit: false,
         };
         app.open_selected_project("folder");
         assert_eq!(app.status, "Select a project before opening it.");
+    }
+
+    #[test]
+    fn technology_filter_only_keeps_matching_projects() {
+        let mut app = App {
+            database: PathBuf::from("test.sqlite"),
+            projects: vec![
+                project("/work/yard", ProjectKind::Cargo),
+                project("/work/site", ProjectKind::Node),
+            ],
+            scan: None,
+            table_state: TableState::default(),
+            query: String::new(),
+            technology_filter: None,
+            filter_cursor: 0,
+            input_mode: InputMode::Navigate,
+            status: String::new(),
+            should_quit: false,
+        };
+        app.technology_filter = Some(ProjectKind::Cargo);
+        app.ensure_selection();
+        assert_eq!(app.filtered_indexes(), vec![0]);
+        assert_eq!(app.technology_filter_label(), "Rust");
+    }
+
+    #[test]
+    fn default_tui_database_matches_the_shared_desktop_path() {
+        assert_eq!(
+            parse_database_path(Vec::new()).expect("resolve default database"),
+            default_database_path().expect("resolve shared database")
+        );
     }
 }
